@@ -47,7 +47,7 @@ print(result.ignored)
 | `addons_paths` | `list[str] \| None` | `None` | Extra addons directories to scan. |
 | `install_addons_dirs_requirements` | `bool` | `False` | Install each addons path's own `requirements.txt`. |
 | `ignore_from_addons_dirs_requirements` | `str \| None` | `None` | Comma-separated package names to skip from addons-dir requirements. |
-| `install_addons_manifests_requirements` | `bool` | `False` | Install Python packages declared in addon manifests (`external_dependencies.python`). |
+| `install_addons_manifests_requirements` | `bool` | `False` | Install Python packages declared in addon manifests (`external_dependencies.python`), Odoo's own addons included. |
 | `ignore_from_addons_manifests_requirements` | `str \| None` | `None` | Comma-separated package names to skip from manifest-derived requirements. |
 | `extra_requirements_file` | `str \| None` | `None` | Path to an additional requirements file to install. |
 | `extra_requirements` | `list[str] \| None` | `None` | Additional individual package specs to install. |

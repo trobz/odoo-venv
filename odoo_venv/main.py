@@ -1034,9 +1034,13 @@ def create_odoo_venv(  # noqa: C901
     explicit_ignore_names: set[str] = set(ignored_req_map.keys())
 
     # Hoist manifest discovery so it can be reused in both the pre-scan and the main loop.
+    # Odoo always adds its own addons directories to the addons path at run time, so scan them
+    # too, whether or not the caller lists them in addons_paths.
     manifest_files: list[Path] = []
-    if install_addons_manifests_requirements and addons_paths:
-        manifest_files = _find_manifest_files(addons_paths)
+    if install_addons_manifests_requirements:
+        core_addons = [str(odoo_dir / "addons"), str(odoo_dir / "odoo" / "addons")]
+        # dict.fromkeys: a core directory may also be listed in addons_paths
+        manifest_files = list(dict.fromkeys(_find_manifest_files([*(addons_paths or []), *core_addons])))
 
     # Cache parsed manifests to avoid re-reading/parsing the same files multiple times.
     parsed_manifests: dict[Path, dict] = {mf: ast.literal_eval(mf.read_text(encoding="utf-8")) for mf in manifest_files}
