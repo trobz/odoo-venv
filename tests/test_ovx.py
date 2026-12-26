@@ -281,6 +281,33 @@ class TestMissingPythonDeps:
 
 
 class TestInstallPythonDeps:
+    @pytest.mark.parametrize(
+        ("packages", "expected"),
+        [
+            (["google-auth"], {"cryptography==3.4.8", "python-dateutil==2.5.3", "lxml==4.9.3"}),
+            # requested with a specifier: free to change
+            (["lxml>=5"], {"cryptography==3.4.8", "python-dateutil==2.5.3"}),
+            # known transitive conflict, as in `odoo-venv create`
+            (["pandas"], {"cryptography==3.4.8", "lxml==4.9.3"}),
+        ],
+    )
+    def test_installed_packages_are_constrained(self, tmp_path, packages, expected):
+        freeze = {"cryptography": "3.4.8", "python-dateutil": "2.5.3", "lxml": "4.9.3"}
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["constraints"] = Path(cmd[cmd.index("--constraint") + 1]).read_text(encoding="utf-8")
+
+        with (
+            patch("odoo_venv.ovx_resolver._freeze_venv", return_value=freeze),
+            patch("odoo_venv.ovx_resolver.subprocess.run", side_effect=fake_run),
+        ):
+            install_python_deps(tmp_path, packages)
+
+        assert set(captured["constraints"].splitlines()) == expected
+        assert captured["cmd"][-len(packages) :] == packages
+
     @patch("odoo_venv.ovx_resolver.subprocess.run")
     def test_no_packages_skips_subprocess(self, mock_run, tmp_path):
         install_python_deps(tmp_path, [])

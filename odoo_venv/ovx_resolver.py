@@ -13,7 +13,13 @@ from typing import Literal
 from odoo_addons_path import get_odoo_version_from_manifest
 
 from odoo_venv.exceptions import AddonPathNotADirectoryError, ManifestNotFoundError, VenvConfigNotFoundError
-from odoo_venv.main import _freeze_venv, uv_env
+from odoo_venv.main import (
+    _KNOWN_TRANSITIVE_CONFLICTS,
+    _collect_constrained_packages,
+    _collect_mentioned_packages,
+    _freeze_venv,
+    uv_env,
+)
 from odoo_venv.utils import read_venv_config
 
 
@@ -125,12 +131,36 @@ def missing_python_deps(venv: Path, deps: list[str]) -> list[str]:
     return [dep for dep in deps if re.sub(r"[-_.]+", "-", dep).lower() not in installed]
 
 
+def _normalize(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _installed_constraints(venv: Path, packages: list[str]) -> list[str]:
+    """Constraints that keep *venv*'s packages at their version while installing *packages*.
+
+    Follows the rules `odoo-venv create` applies to Odoo's pins: a package that *packages*
+    requests with a version specifier stays free, and so do the known transitive conflicts.
+    """
+    free = {_normalize(name) for name in _collect_constrained_packages(packages, {})}
+    for name in _collect_mentioned_packages(packages, {}):
+        free.update(_KNOWN_TRANSITIVE_CONFLICTS.get(name, []))
+    return [f"{name}=={version}" for name, version in _freeze_venv(venv).items() if name not in free]
+
+
 def install_python_deps(venv: Path, packages: list[str]) -> None:
-    """Install *packages* into *venv*. The caller decides what is missing."""
+    """Install *packages* into *venv*. The caller decides what is missing.
+
+    Installed packages keep their version. Otherwise uv is free to upgrade what Odoo pins:
+    google-auth brings a recent cryptography into a 19.0 venv, which breaks its pyOpenSSL
+    (`module 'lib' has no attribute 'GEN_EMAIL'`). Constrained, uv picks an older google-auth.
+    """
     if not packages:
         return
-    subprocess.run(  # noqa: S603
-        ["uv", "pip", "install", "--python", str(venv), *packages],  # noqa: S607
-        check=True,
-        env=uv_env(),
-    )
+    with tempfile.TemporaryDirectory(prefix="ovx-") as tmp:
+        constraints = Path(tmp) / "constraints.txt"
+        constraints.write_text("\n".join(_installed_constraints(venv, packages)), encoding="utf-8")
+        subprocess.run(  # noqa: S603
+            ["uv", "pip", "install", "--python", str(venv), "--constraint", str(constraints), *packages],  # noqa: S607
+            check=True,
+            env=uv_env(),
+        )

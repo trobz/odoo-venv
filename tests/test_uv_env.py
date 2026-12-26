@@ -25,6 +25,7 @@ def test_run_command_passes_uv_defaults(mock_run, monkeypatch):
     assert env["UV_PRERELEASE"] == "allow"
 
 
+@patch("odoo_venv.ovx_resolver._freeze_venv", new=lambda venv: {})
 @patch("odoo_venv.ovx_resolver.subprocess.run")
 def test_install_python_deps_passes_uv_defaults(mock_run, monkeypatch):
     monkeypatch.delenv("UV_LEGACY_TAR_BACKEND", raising=False)
