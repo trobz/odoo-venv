@@ -29,6 +29,7 @@ from odoo_venv.ovx import (
 from odoo_venv.ovx_resolver import (
     ResolvedVenv,
     clone_venv,
+    collect_ext_deps,
     install_python_deps,
     missing_python_deps,
     resolve_base_venv,
@@ -280,7 +281,106 @@ class TestMissingPythonDeps:
         mock_freeze.assert_not_called()
 
 
+def _write_module(addons_dir: Path, name: str, **manifest) -> Path:
+    module = addons_dir / name
+    module.mkdir(parents=True)
+    (module / "__manifest__.py").write_text(repr({"name": name, **manifest}), encoding="utf-8")
+    return module
+
+
+def _python(*deps: str) -> dict:
+    return {"python": list(deps)}
+
+
+class TestCollectExtDeps:
+    def test_reads_requested_addon_and_translates_import_names(self, tmp_path):
+        addon = _write_module(tmp_path, "my_mod", external_dependencies=_python("ldap", "paramiko<4"))
+
+        assert collect_ext_deps([addon], [tmp_path]) == ["python-ldap", "paramiko<4"]
+
+    def test_follows_depends(self, tmp_path):
+        core = tmp_path / "core"
+        _write_module(core, "account_peppol", external_dependencies=_python("phonenumbers"))
+        _write_module(core, "l10n_fr", depends=["account_peppol"])
+        _write_module(core, "unrelated", external_dependencies=_python("unrelated"))
+        addon = _write_module(tmp_path / "custom", "l10n_fr_pdp", depends=["l10n_fr", "not_there"])
+
+        assert collect_ext_deps([addon], [core, tmp_path / "custom"]) == ["phonenumbers"]
+
+    def test_follows_auto_install(self, tmp_path):
+        """A list names the triggers; True means all of depends. Both can chain."""
+        core = tmp_path / "core"
+        _write_module(core, "ubl")
+        _write_module(core, "proxy", external_dependencies=_python("cryptography"))
+        _write_module(
+            core,
+            "peppol",
+            depends=["ubl", "proxy"],
+            auto_install=["ubl"],
+            external_dependencies=_python("phonenumbers"),
+        )
+        _write_module(core, "chained", depends=["peppol"], auto_install=True, external_dependencies=_python("chained"))
+        _write_module(core, "no", depends=["ubl", "absent"], auto_install=True, external_dependencies=_python("no"))
+        addon = _write_module(tmp_path / "custom", "my_mod", depends=["ubl"])
+
+        assert collect_ext_deps([addon], [core]) == ["phonenumbers", "cryptography", "chained"]
+
+    def test_follows_auto_install_when_last_dependency_is_unknown(self, tmp_path):
+        _write_module(tmp_path, "auto", depends=["my_mod"], auto_install=True, external_dependencies=_python("pkg"))
+        addon = _write_module(tmp_path, "my_mod", depends=["not_there"])
+
+        assert collect_ext_deps([addon], [tmp_path]) == ["pkg"]
+
+    def test_depends_cycle_terminates(self, tmp_path):
+        a = _write_module(tmp_path, "a", depends=["b"])
+        _write_module(tmp_path, "b", depends=["a"], external_dependencies=_python("pkg"))
+
+        assert collect_ext_deps([a], [tmp_path]) == ["pkg"]
+
+    def test_requested_addon_wins_over_same_name_in_addons_dirs(self, tmp_path):
+        _write_module(tmp_path / "core", "my_mod", external_dependencies=_python("old"))
+        addon = _write_module(tmp_path / "custom", "my_mod", external_dependencies=_python("new"))
+
+        assert collect_ext_deps([addon], [tmp_path / "core", tmp_path / "custom"]) == ["new"]
+
+    def test_unreadable_manifest_fails_only_for_requested_addon(self, tmp_path):
+        addon = _write_module(tmp_path, "my_mod", external_dependencies=_python("pkg"))
+        broken = _write_module(tmp_path, "broken")
+        (broken / "__manifest__.py").write_text("{", encoding="utf-8")
+
+        assert collect_ext_deps([addon], [tmp_path]) == ["pkg"]
+        with pytest.raises(SyntaxError):
+            collect_ext_deps([broken], [tmp_path])
+
+
 class TestInstallPythonDeps:
+    @pytest.mark.parametrize(
+        ("packages", "expected"),
+        [
+            (["google-auth"], {"cryptography==3.4.8", "python-dateutil==2.5.3", "lxml==4.9.3"}),
+            # requested with a specifier: free to change
+            (["lxml>=5"], {"cryptography==3.4.8", "python-dateutil==2.5.3"}),
+            # known transitive conflict, as in `odoo-venv create`
+            (["pandas"], {"cryptography==3.4.8", "lxml==4.9.3"}),
+        ],
+    )
+    def test_installed_packages_are_constrained(self, tmp_path, packages, expected):
+        freeze = {"cryptography": "3.4.8", "python-dateutil": "2.5.3", "lxml": "4.9.3"}
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["constraints"] = Path(cmd[cmd.index("--constraint") + 1]).read_text(encoding="utf-8")
+
+        with (
+            patch("odoo_venv.ovx_resolver._freeze_venv", return_value=freeze),
+            patch("odoo_venv.ovx_resolver.subprocess.run", side_effect=fake_run),
+        ):
+            install_python_deps(tmp_path, packages)
+
+        assert set(captured["constraints"].splitlines()) == expected
+        assert captured["cmd"][-len(packages) :] == packages
+
     @patch("odoo_venv.ovx_resolver.subprocess.run")
     def test_no_packages_skips_subprocess(self, mock_run, tmp_path):
         install_python_deps(tmp_path, [])
