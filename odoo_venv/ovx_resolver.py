@@ -1,6 +1,7 @@
 """Venv resolution and clone primitives for the ovx command."""
 
 import ast
+import contextlib
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from odoo_venv.main import (
     _collect_constrained_packages,
     _collect_mentioned_packages,
     _freeze_venv,
+    _resolve_manifest_dep,
     uv_env,
 )
 from odoo_venv.utils import read_venv_config
@@ -67,17 +69,67 @@ def resolve_base_venv(
     return ResolvedVenv(path=None, fresh=True, source="fresh")
 
 
-def collect_ext_deps(addon_paths: list[Path]) -> list[str]:
-    """Union of every addon manifest's external_dependencies.python, deduped, first-seen order."""
-    deps: list[str] = []
-    seen: set[str] = set()
-    for p in addon_paths:
-        manifest = ast.literal_eval((p / "__manifest__.py").read_text())
-        for dep in manifest.get("external_dependencies", {}).get("python", []):
-            if dep not in seen:
-                seen.add(dep)
-                deps.append(dep)
-    return deps
+def _read_manifest(addon_dir: Path) -> dict:
+    return ast.literal_eval((addon_dir / "__manifest__.py").read_text(encoding="utf-8"))
+
+
+def _index_manifests(addons_dirs: list[Path]) -> dict[str, dict]:
+    """Map module name -> manifest for every module in *addons_dirs*; the first directory wins.
+
+    Unreadable manifests are skipped: Odoo ignores those modules too, and one of them must not
+    prevent an unrelated addon from running.
+    """
+    index: dict[str, dict] = {}
+    for addons_dir in addons_dirs:
+        for manifest_file in sorted(addons_dir.glob("*/__manifest__.py")):
+            name = manifest_file.parent.name
+            if name not in index:
+                with contextlib.suppress(OSError, SyntaxError, ValueError):
+                    index[name] = _read_manifest(manifest_file.parent)
+    return index
+
+
+def _is_auto_installed(manifest: dict, installed: set[str]) -> bool:
+    """Whether Odoo installs the module by itself once *installed* modules are there.
+
+    ``auto_install`` is either True (all of ``depends`` must be installed) or the list of the
+    dependencies that trigger it.
+    """
+    auto_install = manifest.get("auto_install", False)
+    if not auto_install:
+        return False
+    triggers = manifest.get("depends", []) if auto_install is True else auto_install
+    return set(triggers) <= installed
+
+
+def collect_ext_deps(addon_paths: list[Path], addons_dirs: list[Path]) -> list[str]:
+    """Python packages needed to install *addon_paths*, deduped, first-seen order.
+
+    Odoo checks the external dependencies of every module it installs, not only of the requested
+    ones, so also read the manifests of the modules pulled in from *addons_dirs*: through
+    ``depends``, and through ``auto_install`` (account_edi_ubl_cii brings in account_peppol, which
+    needs phonenumbers). Entries are translated to pip package names, as `odoo-venv create` does.
+    """
+    # The requested addons win over a same-named module in addons_dirs, and must be readable.
+    requested = {p.name: _read_manifest(p) for p in addon_paths}
+    manifests = {**_index_manifests(addons_dirs), **requested}
+
+    deps: dict[str, None] = {}
+    installed: set[str] = set()
+    queue = [*requested, "base"]
+    while queue:
+        while queue:
+            name = queue.pop(0)
+            if name in installed or name not in manifests:
+                continue
+            installed.add(name)
+            manifest = manifests[name]
+            for dep in manifest.get("external_dependencies", {}).get("python", []):
+                deps.setdefault(_resolve_manifest_dep(dep))
+            queue.extend(manifest.get("depends", []))
+        # Installing modules can trigger others, which bring in their own depends.
+        queue = [n for n, m in manifests.items() if n not in installed and _is_auto_installed(m, installed)]
+    return list(deps)
 
 
 def clone_venv(base: Path) -> tuple[Path, "Callable[[], None]"]:

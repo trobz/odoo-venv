@@ -397,14 +397,13 @@ def run_ovx(
             raise ResolvedVenvPathMissingError
         base = resolved.path
 
-    missing = missing_python_deps(base, collect_ext_deps(addon_paths))
+    addons_path_parts = _resolve_addons_path(base, addon_paths, extra_addons, odoo_dir=odoo_dir)
+    missing = missing_python_deps(base, collect_ext_deps(addon_paths, [Path(p) for p in addons_path_parts]))
     target, cleanup = _prepare_target(base, keep_clone, needs_clone=bool(missing))
     try:
         if missing:
             install_python_deps(target, missing)
             typer.secho(f"Installed missing deps: {', '.join(missing)}", fg=typer.colors.CYAN)
-
-        addons_path_parts = _resolve_addons_path(target, addon_paths, extra_addons, odoo_dir=odoo_dir)
 
         db_name_managed, argv = _build_db_and_argv(
             target, addon_paths, addons_path_parts, database, extra_args, series=series
