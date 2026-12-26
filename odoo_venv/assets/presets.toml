@@ -21,7 +21,8 @@
 #   Comma-separated list of packages to ignore from addons paths' requirement.txt.
 #
 # install_addons_manifests_requirements (boolean):
-#   Install requirements from addons' manifests.
+#   Install requirements from the manifests of the addons in the addons paths,
+#   Odoo's own addons included.
 #   Default: false
 #
 # ignore_from_addons_manifests_requirements (string):

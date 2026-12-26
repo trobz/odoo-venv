@@ -36,7 +36,7 @@ odoo-venv create [OPTIONS]
 | `--install-odoo` / `--no-install-odoo` | `True` | Install Odoo in editable mode. |
 | `--install-odoo-requirements` / `--no-install-odoo-requirements` | `True` | Install packages from Odoo's `requirements.txt`. |
 | `--install-addons-dirs-requirements` / `--no-install-addons-dirs-requirements` | `False` | Install `requirements.txt` found in addons paths. |
-| `--install-addons-manifests-requirements` / `--no-install-addons-manifests-requirements` | `False` | Install requirements from addons' `__manifest__.py` files. |
+| `--install-addons-manifests-requirements` / `--no-install-addons-manifests-requirements` | `False` | Install requirements from the `__manifest__.py` files of the addons in `--addons-path` and of Odoo's own addons. |
 
 ### Ignore lists
 
